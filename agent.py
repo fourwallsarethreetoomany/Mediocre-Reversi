@@ -1,16 +1,16 @@
 import asyncio
 import time
 from model import OthelloModel, EMPTY
-
+ 
 WEIGHT_MATRIX = [
-    [100, -20,  10,   5,   5,  10, -20, 100],
-    [-20, -50,  -2,  -2,  -2,  -2, -50, -20],
-    [ 10,  -2,   1,   1,   1,   1,  -2,  10],
-    [  5,  -2,   1,   0,   0,   1,  -2,   5],
-    [  5,  -2,   1,   0,   0,   1,  -2,   5],
-    [ 10,  -2,   1,   1,   1,   1,  -2,  10],
-    [-20, -50,  -2,  -2,  -2,  -2, -50, -20],
-    [100, -20,  10,   5,   5,  10, -20, 100],
+    [120, -25,  20,   5,   5,  20, -25, 120],
+    [-25, -50,  -5,  -5,  -5,  -5, -50, -25],
+    [ 20,  -5,  15,   3,   3,  15,  -5,  20],
+    [  5,  -5,   3,   3,   3,   3,  -5,   5],
+    [  5,  -5,   3,   3,   3,   3,  -5,   5],
+    [ 20,  -5,  15,   3,   3,  15,  -5,  25],
+    [-25, -50,  -5,  -5,  -5,  -5, -50, -20],
+    [120, -25,  20,   5,   5,  20, -25, 120],
 ]
 
 CORNER_ADJACENT = {
@@ -20,12 +20,44 @@ CORNER_ADJACENT = {
     (7, 7): [(7, 6), (6, 7), (6, 6)],
 }
 
+TIME_LIMIT = 25.0
+
+TT_EXACT = 0
+TT_LOWER = 1
+TT_UPPER = 2
+
+
+class _SearchTimeout(Exception):
+    pass
+
+
+class _SearchCancelled(Exception):
+    pass
+
 
 class MinimaxAgent:
     def __init__(self, player='B', depth=7):
         self.player = player
         self.opponent = OthelloModel.opponent(player)
         self.depth = depth
+        self._nodes = 0
+        self._tt = {}
+
+    def get_effective_depth(self, state):
+        empty_squares = sum(row.count(EMPTY) for row in state.grid)
+        if empty_squares <= 60 and empty_squares >= 56:
+            return self.depth + 2
+        if empty_squares <= 12:
+            return self.depth + 5
+        if empty_squares <= 14:
+            return self.depth + 4
+        if empty_squares <= 16:
+            return self.depth + 3
+        if empty_squares <= 20:
+            return self.depth + 2
+        if empty_squares <= 26:
+            return self.depth + 1
+        return self.depth
 
     def evaluate(self, state, is_terminal=False):
         counts = state.get_counts()
@@ -43,12 +75,14 @@ class MinimaxAgent:
         grid = state.grid
 
         for r in range(8):
+            row = grid[r]
+            w_row = WEIGHT_MATRIX[r]
             for c in range(8):
-                cell = grid[r][c]
+                cell = row[c]
                 if cell == self.player:
-                    positional_score += WEIGHT_MATRIX[r][c]
+                    positional_score += w_row[c]
                 elif cell == self.opponent:
-                    positional_score -= WEIGHT_MATRIX[r][c]
+                    positional_score -= w_row[c]
                 else:
                     empty_squares += 1
 
@@ -68,33 +102,85 @@ class MinimaxAgent:
 
         return positional_score
 
-    async def get_move(self, state):
+    async def get_move(self, state, cancel_event=None):
+        return await asyncio.to_thread(self.get_move_sync, state, cancel_event)
+
+    def get_move_sync(self, state, cancel_event=None):
         valid_moves = state.get_valid_moves(self.player)
         if not valid_moves:
             return None
         if len(valid_moves) == 1:
             return valid_moves[0]
 
-        self._nodes = 0
-        self._last_yield = time.monotonic()
+        valid_moves.sort(key=lambda m: WEIGHT_MATRIX[m[0]][m[1]], reverse=True)
+        best_move = valid_moves[0]
 
-        _, best_move = await self.minimax(
-            state,
-            self.depth,
-            float('-inf'),
-            float('inf'),
-            maximizing_player=True,
-            passed_last=False,
-        )
+        target_depth = self.get_effective_depth(state)
+        deadline = time.monotonic() + TIME_LIMIT
+        self._nodes = 0
+        self._tt = {}
+
+        for curr_depth in range(1, target_depth + 1):
+            if time.monotonic() >= deadline:
+                break
+            if cancel_event is not None and cancel_event.is_set():
+                return best_move
+
+            ordered_moves = valid_moves[:]
+            if best_move in ordered_moves:
+                ordered_moves.remove(best_move)
+                ordered_moves.insert(0, best_move)
+
+            try:
+                iter_best_score = float('-inf')
+                iter_best_move = ordered_moves[0]
+                alpha = float('-inf')
+                beta = float('inf')
+
+                for r, c in ordered_moves:
+                    sim_state = state.clone()
+                    sim_state.make_move(r, c, self.player)
+                    score, _ = self._minimax(
+                        sim_state,
+                        curr_depth - 1,
+                        alpha,
+                        beta,
+                        maximizing_player=False,
+                        passed_last=False,
+                        deadline=deadline,
+                        cancel_event=cancel_event,
+                    )
+                    if score > iter_best_score:
+                        iter_best_score = score
+                        iter_best_move = (r, c)
+                    if iter_best_score > alpha:
+                        alpha = iter_best_score
+
+                best_move = iter_best_move
+            except _SearchTimeout:
+                break
+            except _SearchCancelled:
+                return best_move
+
         return best_move
 
-    async def minimax(self, state, depth, alpha, beta, maximizing_player, passed_last=False):
+    def _minimax(
+        self,
+        state,
+        depth,
+        alpha,
+        beta,
+        maximizing_player,
+        passed_last,
+        deadline,
+        cancel_event,
+    ):
         self._nodes += 1
         if (self._nodes & 63) == 0:
-            now = time.monotonic()
-            if now - self._last_yield >= 0.012:
-                await asyncio.sleep(0)
-                self._last_yield = time.monotonic()
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SearchCancelled()
+            if time.monotonic() >= deadline:
+                raise _SearchTimeout()
 
         if depth == 0:
             empty_squares = sum(row.count(EMPTY) for row in state.grid)
@@ -112,17 +198,46 @@ class MinimaxAgent:
         if not valid_moves:
             if passed_last:
                 return self.evaluate(state, is_terminal=True), None
-            score, _ = await self.minimax(
+            score, _ = self._minimax(
                 state,
                 depth - 1,
                 alpha,
                 beta,
                 not maximizing_player,
                 passed_last=True,
+                deadline=deadline,
+                cancel_event=cancel_event,
             )
             return score, None
 
+        orig_alpha = alpha
+        orig_beta = beta
+        board_key = (
+            tuple(tuple(row) for row in state.grid),
+            maximizing_player,
+            passed_last,
+        )
+        tt_entry = self._tt.get(board_key)
+        tt_move = None
+        if tt_entry is not None:
+            e_depth, e_flag, e_val, e_move = tt_entry
+            tt_move = e_move
+            if e_depth >= depth:
+                if e_flag == TT_EXACT:
+                    return e_val, e_move
+                elif e_flag == TT_LOWER:
+                    if e_val > alpha:
+                        alpha = e_val
+                elif e_flag == TT_UPPER:
+                    if e_val < beta:
+                        beta = e_val
+                if alpha >= beta:
+                    return e_val, e_move
+
         valid_moves.sort(key=lambda m: WEIGHT_MATRIX[m[0]][m[1]], reverse=True)
+        if tt_move is not None and tt_move in valid_moves:
+            valid_moves.remove(tt_move)
+            valid_moves.insert(0, tt_move)
 
         best_move = valid_moves[0]
         if maximizing_player:
@@ -130,28 +245,54 @@ class MinimaxAgent:
             for r, c in valid_moves:
                 sim_state = state.clone()
                 sim_state.make_move(r, c, current_player)
-                score, _ = await self.minimax(
-                    sim_state, depth - 1, alpha, beta, False, passed_last=False
+                score, _ = self._minimax(
+                    sim_state,
+                    depth - 1,
+                    alpha,
+                    beta,
+                    False,
+                    passed_last=False,
+                    deadline=deadline,
+                    cancel_event=cancel_event,
                 )
                 if score > best_score:
                     best_score = score
                     best_move = (r, c)
-                alpha = max(alpha, best_score)
+                if best_score > alpha:
+                    alpha = best_score
                 if beta <= alpha:
                     break
-            return best_score, best_move
         else:
             best_score = float('inf')
             for r, c in valid_moves:
                 sim_state = state.clone()
                 sim_state.make_move(r, c, current_player)
-                score, _ = await self.minimax(
-                    sim_state, depth - 1, alpha, beta, True, passed_last=False
+                score, _ = self._minimax(
+                    sim_state,
+                    depth - 1,
+                    alpha,
+                    beta,
+                    True,
+                    passed_last=False,
+                    deadline=deadline,
+                    cancel_event=cancel_event,
                 )
                 if score < best_score:
                     best_score = score
                     best_move = (r, c)
-                beta = min(beta, best_score)
+                if best_score < beta:
+                    beta = best_score
                 if beta <= alpha:
                     break
-            return best_score, best_move
+
+        if best_score <= orig_alpha:
+            flag = TT_UPPER
+        elif best_score >= orig_beta:
+            flag = TT_LOWER
+        else:
+            flag = TT_EXACT
+
+        if len(self._tt) < 250000:
+            self._tt[board_key] = (depth, flag, best_score, best_move)
+
+        return best_score, best_move

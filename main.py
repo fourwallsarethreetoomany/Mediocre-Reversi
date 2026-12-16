@@ -1,9 +1,10 @@
 import asyncio
+import threading
 import pygame
 from model import OthelloModel, BLACK, WHITE
 from agent import MinimaxAgent
 
-HUD_HEIGHT = 110
+HUD_HEIGHT = 130
 CELL_SIZE = 80
 BOARD_SIZE = CELL_SIZE * 8
 WIDTH = BOARD_SIZE
@@ -26,6 +27,9 @@ MUTED_TEXT = (180, 186, 196)
 BTN_BG = (55, 63, 75)
 BTN_HOVER = (75, 86, 102)
 BTN_BORDER = (100, 112, 130)
+BTN_DISABLED_BG = (42, 48, 57)
+BTN_DISABLED_BORDER = (70, 78, 90)
+BTN_DISABLED_TEXT = (120, 126, 136)
 
 
 class OthelloPygame:
@@ -35,35 +39,57 @@ class OthelloPygame:
         pygame.display.set_caption("gam")
         self.clock = pygame.time.Clock()
 
-        self.font_lg = pygame.font.SysFont("arial", 22, bold=True)
-        self.font_md = pygame.font.SysFont("arial", 17, bold=True)
-        self.font_sm = pygame.font.SysFont("arial", 15)
+        self.font_lg = pygame.font.SysFont("verdana", 22, bold=True)
+        self.font_md = pygame.font.SysFont("verdana", 17, bold=True)
+        self.font_sm = pygame.font.SysFont("verdana", 15)
 
-        self.modes = ["Human (B) vs Clanker (W)", "Clanker (B) vs Human (W)", "Human vs Human"]
+        self.modes = ["vs Clanker", "Human vs Human"]
         self.mode_idx = 0
+        self.human_color = BLACK
+        self.hvh_start_color = BLACK
+
         self.depths = [7, 6, 5, 4, 3, 2, 1]
         self.depth_idx = 0
 
-        self.btn_new = pygame.Rect(410, 14, 105, 34)
-        self.btn_mode = pygame.Rect(525, 14, 100, 34)
-        self.btn_depth = pygame.Rect(410, 58, 215, 34)
+        self.btn_new = pygame.Rect(340, 14, 139, 34)
+        self.btn_takeback = pygame.Rect(487, 14, 139, 34)
+        self.btn_mode = pygame.Rect(18, 56, 236, 34)
+        self.btn_color = pygame.Rect(262, 56, 210, 34)
+        self.btn_depth = pygame.Rect(480, 56, 146, 34)
 
         self.game_id = 0
         self.ai_task = None
+        self.ai_cancel_event = None
+        self.ai_thinking = False
+        self.ai_result = None
+        self.history = []
 
-    def reset_game(self):
+    def cancel_ai_task(self):
+        was_thinking = self.ai_thinking
+        if self.ai_cancel_event is not None:
+            self.ai_cancel_event.set()
         if self.ai_task is not None and not self.ai_task.done():
             self.ai_task.cancel()
 
+        self.ai_cancel_event = threading.Event()
+        self.ai_thinking = False
+        self.ai_result = None
         self.game_id += 1
+
+        if was_thinking:
+            depth = self.depths[self.depth_idx]
+            self.bot_black = MinimaxAgent(player=BLACK, depth=depth)
+            self.bot_white = MinimaxAgent(player=WHITE, depth=depth)
+
+    def reset_game(self):
+        self.cancel_ai_task()
         self.game = OthelloModel()
-        self.current_player = BLACK
+        self.current_player = BLACK if self.mode_idx == 0 else self.hvh_start_color
         self.last_move = None
         self.status_msg = ""
         self.game_over = False
-        self.ai_thinking = False
-        self.ai_result = None
         self.pass_pause_until = 0
+        self.history = []
 
         depth = self.depths[self.depth_idx]
         self.bot_black = MinimaxAgent(player=BLACK, depth=depth)
@@ -73,13 +99,37 @@ class OthelloPygame:
 
     def is_human_turn(self):
         if self.mode_idx == 0:
-            return self.current_player == BLACK
-        elif self.mode_idx == 1:
-            return self.current_player == WHITE
+            return self.current_player == self.human_color
         return True
 
     def current_bot(self):
         return self.bot_black if self.current_player == BLACK else self.bot_white
+
+    def can_takeback(self):
+        if self.mode_idx == 0:
+            return any(player == self.human_color for _, player, _ in self.history)
+        return len(self.history) > 0
+
+    def takeback(self):
+        if not self.can_takeback():
+            return
+
+        self.cancel_ai_task()
+
+        if self.mode_idx == 0:
+            while self.history:
+                restored_game, restored_player, restored_last_move = self.history.pop()
+                if restored_player == self.human_color:
+                    break
+        else:
+            restored_game, restored_player, restored_last_move = self.history.pop()
+
+        self.game = restored_game
+        self.current_player = restored_player
+        self.last_move = restored_last_move
+        self.game_over = False
+        self.pass_pause_until = 0
+        self.advance_turn_state()
 
     def advance_turn_state(self):
         if self.game.is_terminal():
@@ -104,14 +154,14 @@ class OthelloPygame:
         if self.is_human_turn():
             self.status_msg = f"{name}'s Turn (Your Move)"
         else:
-            depth = self.depths[self.depth_idx]
-            self.status_msg = f"{name} Bot thinking (depth {depth})..."
+            eff_depth = self.current_bot().get_effective_depth(self.game)
+            self.status_msg = f"{name} Bot thinking (depth {eff_depth})..."
             self.start_ai_task()
 
     def start_ai_task(self):
-        if self.ai_task is not None and not self.ai_task.done():
-            self.ai_task.cancel()
+        self.cancel_ai_task()
 
+        cancel_event = self.ai_cancel_event
         self.ai_thinking = True
         self.ai_result = None
         bot = self.current_bot()
@@ -120,16 +170,18 @@ class OthelloPygame:
 
         async def worker():
             try:
-                move = await bot.get_move(cloned_state)
-                if active_game_id == self.game_id:
+                move = await bot.get_move(cloned_state, cancel_event=cancel_event)
+                if active_game_id == self.game_id and not cancel_event.is_set():
                     self.ai_result = (active_game_id, move)
             except asyncio.CancelledError:
-                pass
+                cancel_event.set()
 
         self.ai_task = asyncio.create_task(worker())
 
     def apply_move(self, r, c):
+        snapshot = (self.game.clone(), self.current_player, self.last_move)
         self.game.make_move(r, c, self.current_player)
+        self.history.append(snapshot)
         self.last_move = (r, c)
         self.current_player = self.game.opponent(self.current_player)
         self.advance_turn_state()
@@ -140,8 +192,18 @@ class OthelloPygame:
         if self.btn_new.collidepoint(mx, my):
             self.reset_game()
             return
+        if self.btn_takeback.collidepoint(mx, my):
+            self.takeback()
+            return
         if self.btn_mode.collidepoint(mx, my):
             self.mode_idx = (self.mode_idx + 1) % len(self.modes)
+            self.reset_game()
+            return
+        if self.btn_color.collidepoint(mx, my):
+            if self.mode_idx == 0:
+                self.human_color = WHITE if self.human_color == BLACK else BLACK
+            else:
+                self.hvh_start_color = WHITE if self.hvh_start_color == BLACK else BLACK
             self.reset_game()
             return
         if self.btn_depth.collidepoint(mx, my):
@@ -179,39 +241,49 @@ class OthelloPygame:
             if result_game_id == self.game_id and move is not None:
                 self.apply_move(move[0], move[1])
 
-    def draw_button(self, rect, label, mouse_pos):
-        hovered = rect.collidepoint(mouse_pos)
-        color = BTN_HOVER if hovered else BTN_BG
-        pygame.draw.rect(self.screen, color, rect, border_radius=6)
-        pygame.draw.rect(self.screen, BTN_BORDER, rect, width=1, border_radius=6)
-        surf = self.font_sm.render(label, True, TEXT_COLOR)
+    def draw_button(self, rect, label, mouse_pos, enabled=True):
+        if enabled:
+            hovered = rect.collidepoint(mouse_pos)
+            bg = BTN_HOVER if hovered else BTN_BG
+            border = BTN_BORDER
+            text_color = TEXT_COLOR
+        else:
+            bg = BTN_DISABLED_BG
+            border = BTN_DISABLED_BORDER
+            text_color = BTN_DISABLED_TEXT
+
+        pygame.draw.rect(self.screen, bg, rect, border_radius=6)
+        pygame.draw.rect(self.screen, border, rect, width=1, border_radius=6)
+        surf = self.font_sm.render(label, True, text_color)
         self.screen.blit(surf, surf.get_rect(center=rect.center))
 
     def draw_hud(self, mouse_pos):
         pygame.draw.rect(self.screen, BG_HUD, (0, 0, WIDTH, HUD_HEIGHT))
         counts = self.game.get_counts()
 
-        pygame.draw.circle(self.screen, BLACK_PIECE, (30, 30), 14)
-        pygame.draw.circle(self.screen, BLACK_RIM, (30, 30), 14, 2)
+        pygame.draw.circle(self.screen, BLACK_PIECE, (28, 31), 14)
+        pygame.draw.circle(self.screen, BLACK_RIM, (28, 31), 14, 2)
         b_surf = self.font_lg.render(f"Black: {counts[BLACK]}", True, TEXT_COLOR)
-        self.screen.blit(b_surf, (52, 17))
+        self.screen.blit(b_surf, (48, 18))
 
-        pygame.draw.circle(self.screen, WHITE_PIECE, (205, 30), 14)
-        pygame.draw.circle(self.screen, WHITE_RIM, (205, 30), 14, 2)
+        pygame.draw.circle(self.screen, WHITE_PIECE, (188, 31), 14)
+        pygame.draw.circle(self.screen, WHITE_RIM, (188, 31), 14, 2)
         w_surf = self.font_lg.render(f"White: {counts[WHITE]}", True, TEXT_COLOR)
-        self.screen.blit(w_surf, (227, 17))
-
-        status_surf = self.font_md.render(self.status_msg, True, HOVER_COLOR if self.game_over else MUTED_TEXT)
-        self.screen.blit(status_surf, (18, 66))
+        self.screen.blit(w_surf, (208, 18))
 
         self.draw_button(self.btn_new, "New Game", mouse_pos)
-        short_mode = ["H vs Clanker", "Clanker vs H", "H vs H"][self.mode_idx]
-        self.draw_button(self.btn_mode, short_mode, mouse_pos)
-        self.draw_button(
-            self.btn_depth,
-            f"AI Depth: {self.depths[self.depth_idx]}  |  {self.modes[self.mode_idx]}",
-            mouse_pos,
-        )
+        self.draw_button(self.btn_takeback, "Takeback", mouse_pos, enabled=self.can_takeback())
+        self.draw_button(self.btn_mode, f"Mode: {self.modes[self.mode_idx]}", mouse_pos)
+
+        if self.mode_idx == 0:
+            color_label = "You: B | Bot: W" if self.human_color == BLACK else "You: W | Bot: B"
+        else:
+            color_label = "Start: Black" if self.hvh_start_color == BLACK else "Start: White"
+        self.draw_button(self.btn_color, color_label, mouse_pos)
+        self.draw_button(self.btn_depth, f"AI Depth: {self.depths[self.depth_idx]}", mouse_pos)
+
+        status_surf = self.font_md.render(self.status_msg, True, HOVER_COLOR if self.game_over else MUTED_TEXT)
+        self.screen.blit(status_surf, (18, 99))
 
     def draw_board(self, mouse_pos):
         pygame.draw.rect(self.screen, BOARD_GREEN, (0, HUD_HEIGHT, BOARD_SIZE, BOARD_SIZE))
@@ -284,12 +356,10 @@ class OthelloPygame:
             self.draw_board(mouse_pos)
 
             pygame.display.flip()
-            if not self.ai_thinking:
-                self.clock.tick(FPS)
+            self.clock.tick(FPS)
             await asyncio.sleep(0)
 
-        if self.ai_task is not None and not self.ai_task.done():
-            self.ai_task.cancel()
+        self.cancel_ai_task()
         pygame.quit()
 
 

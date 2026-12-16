@@ -13,12 +13,12 @@ class OthelloModel:
     def __init__(self, grid=None):
         if grid is not None:
             self.grid = [row[:] for row in grid]
-        else:
+        else: # turns out this is the actual starting position and the one with bill has it wrong?
             self.grid = [[EMPTY for _ in range(8)] for _ in range(8)]
-            self.grid[3][3] = BLACK
-            self.grid[3][4] = WHITE
-            self.grid[4][3] = WHITE
-            self.grid[4][4] = BLACK
+            self.grid[3][3] = WHITE
+            self.grid[3][4] = BLACK
+            self.grid[4][3] = BLACK
+            self.grid[4][4] = WHITE
 
     @staticmethod
     def opponent(player):
