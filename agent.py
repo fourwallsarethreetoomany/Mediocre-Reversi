@@ -45,7 +45,7 @@ class MinimaxAgent:
 
     def get_effective_depth(self, state):
         empty_squares = sum(row.count(EMPTY) for row in state.grid)
-        if empty_squares <= 60 and empty_squares >= 56:
+        if empty_squares <= 60 and empty_squares >= 58:
             return self.depth + 1
         if empty_squares <= 12:
             return self.depth + 5
