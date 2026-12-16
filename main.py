@@ -287,13 +287,13 @@ class OthelloPygame:
         self.screen.blit(w_surf, (208, 18))
 
         self.draw_button(self.btn_new, "New Game", mouse_pos)
-        self.draw_button(self.btn_takeback, "Takeback", mouse_pos, enabled=self.can_takeback())
+        self.draw_button(self.btn_takeback, "Takebacks", mouse_pos, enabled=self.can_takeback())
         self.draw_button(self.btn_mode, f"Mode: {self.modes[self.mode_idx]}", mouse_pos)
 
         if self.mode_idx == 0:
-            color_label = "You: B | Bot: W" if self.human_color == BLACK else "You: W | Bot: B"
+            color_label = "You: B and Bot: W" if self.human_color == BLACK else "You: W and Bot: B"
         else:
-            color_label = "Start: Black" if self.hvh_start_color == BLACK else "Start: White"
+            color_label = "Black To Move" if self.hvh_start_color == BLACK else "White To Move"
         self.draw_button(self.btn_color, color_label, mouse_pos)
         self.draw_button(self.btn_depth, f"AI Depth: {self.depths[self.depth_idx]}", mouse_pos)
 
