@@ -1,7 +1,7 @@
 import asyncio
 import time
 from model import OthelloModel, EMPTY
- 
+
 WEIGHT_MATRIX = [
     [120, -25,  20,   5,   5,  20, -25, 120],
     [-25, -50,  -5,  -5,  -5,  -5, -50, -25],
@@ -21,6 +21,7 @@ CORNER_ADJACENT = {
 }
 
 TIME_LIMIT = 25.0
+YIELD_INTERVAL = 0.015
 
 TT_EXACT = 0
 TT_LOWER = 1
@@ -42,6 +43,7 @@ class MinimaxAgent:
         self.depth = depth
         self._nodes = 0
         self._tt = {}
+        self._next_yield = 0.0
 
     def get_effective_depth(self, state):
         empty_squares = sum(row.count(EMPTY) for row in state.grid)
@@ -102,10 +104,10 @@ class MinimaxAgent:
 
         return positional_score
 
-    async def get_move(self, state, cancel_event=None):
-        return await asyncio.to_thread(self.get_move_sync, state, cancel_event)
-
     def get_move_sync(self, state, cancel_event=None):
+        return asyncio.run(self.get_move(state, cancel_event))
+
+    async def get_move(self, state, cancel_event=None):
         valid_moves = state.get_valid_moves(self.player)
         if not valid_moves:
             return None
@@ -116,7 +118,9 @@ class MinimaxAgent:
         best_move = valid_moves[0]
 
         target_depth = self.get_effective_depth(state)
-        deadline = time.monotonic() + TIME_LIMIT
+        now = time.monotonic()
+        deadline = now + TIME_LIMIT
+        self._next_yield = now + YIELD_INTERVAL
         self._nodes = 0
         self._tt = {}
 
@@ -140,7 +144,7 @@ class MinimaxAgent:
                 for r, c in ordered_moves:
                     sim_state = state.clone()
                     sim_state.make_move(r, c, self.player)
-                    score, _ = self._minimax(
+                    score, _ = await self._minimax(
                         sim_state,
                         curr_depth - 1,
                         alpha,
@@ -162,9 +166,12 @@ class MinimaxAgent:
             except _SearchCancelled:
                 return best_move
 
+            await asyncio.sleep(0)
+            self._next_yield = time.monotonic() + YIELD_INTERVAL
+
         return best_move
 
-    def _minimax(
+    async def _minimax(
         self,
         state,
         depth,
@@ -176,11 +183,20 @@ class MinimaxAgent:
         cancel_event,
     ):
         self._nodes += 1
-        if (self._nodes & 63) == 0:
+        if (self._nodes & 127) == 0:
             if cancel_event is not None and cancel_event.is_set():
                 raise _SearchCancelled()
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise _SearchTimeout()
+            if now >= self._next_yield:
+                await asyncio.sleep(0)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _SearchCancelled()
+                now = time.monotonic()
+                if now >= deadline:
+                    raise _SearchTimeout()
+                self._next_yield = now + YIELD_INTERVAL
 
         if depth == 0:
             empty_squares = sum(row.count(EMPTY) for row in state.grid)
@@ -198,7 +214,7 @@ class MinimaxAgent:
         if not valid_moves:
             if passed_last:
                 return self.evaluate(state, is_terminal=True), None
-            score, _ = self._minimax(
+            score, _ = await self._minimax(
                 state,
                 depth - 1,
                 alpha,
@@ -245,7 +261,7 @@ class MinimaxAgent:
             for r, c in valid_moves:
                 sim_state = state.clone()
                 sim_state.make_move(r, c, current_player)
-                score, _ = self._minimax(
+                score, _ = await self._minimax(
                     sim_state,
                     depth - 1,
                     alpha,
@@ -267,7 +283,7 @@ class MinimaxAgent:
             for r, c in valid_moves:
                 sim_state = state.clone()
                 sim_state.make_move(r, c, current_player)
-                score, _ = self._minimax(
+                score, _ = await self._minimax(
                     sim_state,
                     depth - 1,
                     alpha,

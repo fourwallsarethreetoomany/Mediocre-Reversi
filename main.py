@@ -1,5 +1,4 @@
 import asyncio
-import threading
 import pygame
 from model import OthelloModel, BLACK, WHITE
 from agent import MinimaxAgent
@@ -30,6 +29,17 @@ BTN_BORDER = (100, 112, 130)
 BTN_DISABLED_BG = (42, 48, 57)
 BTN_DISABLED_BORDER = (70, 78, 90)
 BTN_DISABLED_TEXT = (120, 126, 136)
+
+
+class _CancelFlag:
+    def __init__(self):
+        self._cancelled = False
+
+    def set(self):
+        self._cancelled = True
+
+    def is_set(self):
+        return self._cancelled
 
 
 class OthelloPygame:
@@ -71,7 +81,7 @@ class OthelloPygame:
         if self.ai_task is not None and not self.ai_task.done():
             self.ai_task.cancel()
 
-        self.ai_cancel_event = threading.Event()
+        self.ai_cancel_event = _CancelFlag()
         self.ai_thinking = False
         self.ai_result = None
         self.game_id += 1
@@ -175,6 +185,11 @@ class OthelloPygame:
                     self.ai_result = (active_game_id, move)
             except asyncio.CancelledError:
                 cancel_event.set()
+            except Exception as exc:
+                print(f"AI worker error: {exc}")
+                if active_game_id == self.game_id:
+                    self.ai_thinking = False
+                    self.status_msg = "Bot error (see console)"
 
         self.ai_task = asyncio.create_task(worker())
 
