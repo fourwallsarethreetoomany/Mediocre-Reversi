@@ -113,3 +113,15 @@ the last lines
 
 These are there to make the bot more dynamic, basically if the corners are occupied the value of the adjascent corner pieces are no longer negative and you gotta contest them. So the three adjascent square values are set to 10
 if we are in late game (12 moves remaining) we only want to incrase raw piece count so moves that flip the most are the best.
+
+the minimax and alpha beta pruning are pretty textbook, the othello specific changes are it checks if no legal moves can be played and it passes the turn, and also there is a dynamic depth feature where the bot increases in depth as it plays the opponent.
+If both players can't play a move the game is over.
+Alpha is the best score the bot will get, beta is the worst (for bot) score that its opponent can force.
+maximixing player is either true or false 
+true pushes score up, false shoves score down.
+it is true when it is the bot's turn, in which any move that the opponent (assuming the opponent is competent and logical) will never let the bot do is pruned.
+On the opponent's turn the bot prunes any moves that are equal or inferior to moves it has already calculated. So the bot calculates longer in a situation where there are equal moves.
+Bot always does this calculation after every move, so blunders will be exploited.
+
+Notes on difficulty, it shouldn't be that hard, the midgame pile is 7 so it searches 7 half moves and it caps at 12 piles so it exact solves with 12 empty squares, it also isn't that dynamic
+you definitely can force it into a zugszwang by just calculating farther than the bot since the weights are constant except for corner adjascent squares.
