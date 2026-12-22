@@ -1,4 +1,4 @@
-import asyncio
+import asyncio # midnight 22/12 final changes to bot, made it consider how many legal moves it and its opponent has, forcing the opponent to pass is considered to be almost as good as taking a corner. Hopefully forces the opponent to zugzwang
 import time
 from model import OthelloModel, EMPTY
 
