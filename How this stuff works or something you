@@ -1,10 +1,10 @@
-0,0, 0,7 7,0 and 7,7 are corners 8 rows and columns 0-7.
+0,0, 0,7 7,0 and 7,7 are corners 8 rows and columns 0-7. player_bb is the bot opp_bb is the opponent of the bot, unless you're playing player vs player.
 the weight matrix was created somewhat arbitrarily and focuses on the corners row 1 and 6 are all negative because giving the opponent rows 0 and 7  makes it extremely hard to win. 
 I do believe that due to the "skill" of the bot the player that moves first has a small disadvantage because it is that player which is often forced to play moves in reaction to black's moves
 Tempo matters a lot I think.
 There is a time limit, if the bot takes too long it stops thinking and plays the best current move. If only one legal move exists it doesn't think and just plays that. No legal moves means it passes.
 If corners are not empty then adjascent tiles are no longer -25 or -50 and are now all +10, this makes it contest corners if the bot controls the corner but doesn't lose it the corner if the opponent has corner.
-No idea why but it actually does play pretty well (i think), seems to favor a better position early on since the opponent having a lot of pieces means you have more options to move.
+  it actually does play pretty well (i think), it wants  to favor a better position early on since the opponent having a lot of pieces means you have more options to move. in late game with only 12 moves remaining it goes for pieces.
 The player's pieces on each row is an eight bit number, the empty square or opposing pieces are 0. each player has 256 possible configurations per row, meaing 2048 configurations per board.
 This simplifies things from 10 octillion possible legal positions to a number we can comprehend.
 for example on row 0 you have a piece on 0,0 and 0,2 the 8-bit version of this is 0b00000101 
@@ -19,3 +19,97 @@ so raw score talbe[0][5] is 120+ 20 = 140
 
 this is used in   _evaluate_bb
 since looping through all 64 squares is insane, the positions are turned into 16 tuple lookups    0xFF is the bitwise mask that extracts the lowest byte (which is 8 bits)
+refer to line 1
+binar nottaion << 1 moves left, from column c to column c+1 so << 1 and >> 1 controls right and left
+up down is controlled by << 8 and >> 8 respectively aka + or - row 
+diagonal movement is << 9 and >> 9 for increasing or decreasing row and column at the same time, and << 7 and >> 7 for alternating decreasing and  increasing row or column ( + row - column or - row + column)
+knowing this the get moves function is just traversing the all 8 directions in parallel
+in this case the opp_lr is a copy of your opp's bitboard with only 6 columns (column 0 and 7 are erased to prevent wraparound horizontally basically you cant push a bit in column 7 of row 0 into column 0 of row 1)
+    t = opp_lr & (me << 1)
+    t |= opp_lr & (t << 1)
+    t |= opp_lr & (t << 1)
+    t |= opp_lr & (t << 1)
+    t |= opp_lr & (t << 1)
+    t |= opp_lr & (t << 1)
+    moves |= empty & (t << 1)
+so lets say in a random row the pieces are 1,x for whtie and 2,x and 3,x for black and the rest (4,x 5,x 6,x 7,x) are empty
+
+running through these seven lines
+t = opp_lr & (me << 1)     # me<<1 = 00000010  ->  t = 00000010   
+t |= opp_lr & (t << 1)     #  t<<1 = 00000100  ->  t = 00000110   
+t |= opp_lr & (t << 1)     #  t<<1 = 00001100  ->  & opp_lr gives 0 (t stays 00000110) 
+t |= opp_lr & (t << 1)     #  (repeats 6 times for the most chains on the 8x8 board) 
+t |= opp_lr & (t << 1) 
+t |= opp_lr & (t << 1)
+moves |= empty & (t << 1)  #  t<<1 = 00001100  &  empty(11111000) = 00001000 (col 3!) the longest possible flip is this W B B B B B B E so the only legal move is on the 7th column
+thus we see the only legal move on this row is at column 3 (3,x)
+now this is repeated for the 7 other ways you can move in 2d grids. in total the 8 ways you can move are accounted for and legal moves are found
+vertical shifts use opp because you can't wrap around vertically.
+ 
+in the make move function, move bit is the move that was just played me is the board (piece positions) of the guy that just played, could be bot or human, and opp is the other player's board.
+
+example:
+row   7 6 5 4 3 2 1 0
+piece:_ B X W W W B B
+lets say black is me and white is opp and me just made a move at column 5
+so me is at 1100011 and opp is at 0011100
+>> 1 (left and towards 0) we see that all of the white pieces are trapped between black pieces thus they all flip
+if the situation is now
+7 6 5 4 3 2 1 0 
+_ W _ _ X W W B
+then >> 1 the two white pieces on 2 and 1 flip but because the white piece on 6 is surrounded by zeros (empty) it does not flip
+
+
+another example where we generalize O to be opp and M to be me and me has just played a move on column 4
+7 6 5 4 3 2 1 0
+_ _ O X O O M _
+t = opp_lr & (move_bit >> 1)   # 00101100 & 00001000 = 00001000  (opp at col 3)
+t |= opp_lr & (t >> 1)         # t>>1 = 00000100 -> t = 00001100 (opp at cols 3, 2)
+ remaining 4 steps find no more O's, so t stays 00001100, so this is the left direction, in the right direction
+t = opp_lr & (move_bit << 1)   # 00101100 & 00100000 = 00100000  (Opp at col 5)
+  col 6 is empty (opp_lr is 0), so remaining 5 steps leave t = 00100000 so it fails and nothing gets flipped in the right direction
+
+  the final lines 
+  if me & (t << 1):
+        flips |= t 
+flips the piece(s) belonging to the opp if the move that was just played by me is next to those enemy piece(s)
+so _ M M O M M X _ doesn't flip the opponent piece in column 4
+
+evaluate bb serves to evaluate the position of both players, a win is a huge number (100k) plus whatever pieces you have, so the bot wants to win with a big margin, conversely if it knows it will lose it will preserve as many pieces as it can
+
+
+    t0, t1, t2, t3, t4, t5, t6, t7 = ROW_SCORE_TABLES
+    positional_score = (
+        t0[player_bb & 0xFF] - t0[opp_bb & 0xFF]
+        + t1[(player_bb >> 8) & 0xFF] - t1[(opp_bb >> 8) & 0xFF]
+        + t2[(player_bb >> 16) & 0xFF] - t2[(opp_bb >> 16) & 0xFF]
+        + t3[(player_bb >> 24) & 0xFF] - t3[(opp_bb >> 24) & 0xFF]
+        + t4[(player_bb >> 32) & 0xFF] - t4[(opp_bb >> 32) & 0xFF]
+        + t5[(player_bb >> 40) & 0xFF] - t5[(opp_bb >> 40) & 0xFF]
+        + t6[(player_bb >> 48) & 0xFF] - t6[(opp_bb >> 48) & 0xFF]
+        + t7[(player_bb >> 56) & 0xFF] - t7[(opp_bb >> 56) & 0xFF]
+    )
+This avoids using a bunch of loops because this shit runs thousands upon thousands of times every turn, I think this is why we can run depth 7 throughout most of early and midgame and not have it take a minute for each move.
+row score table has 8 lookup tables corresponding to the 8 rows, where t0 is row 1 and t7 is row 8.
+bb >> N & 0xFF extracts one specific row from a 64 bit bitboard, first it shifts down to the botom 8 bits and 0xFF (255) is like a window that keeps [0,255] so each expression in that big formula is the position of one specific row of me and opp.
+we subtract opp from player because player is the bot, so we deduct the enemy's score from the player's score.
+
+the last lines 
+    for c_bit, adj_items in CORNER_ADJ_DATA:
+        if player_bb & c_bit:
+            for a_bit, adj in adj_items:
+                if player_bb & a_bit:
+                    positional_score += adj
+        elif opp_bb & c_bit:
+            for a_bit, adj in adj_items:
+                if opp_bb & a_bit:
+                    positional_score -= adj
+
+    empty_squares = 64 - (my_count + opp_count)
+    if empty_squares <= 12:
+        return positional_score + piece_diff * 12
+
+    return positional_score
+
+These are there to make the bot more dynamic, basically if the corners are occupied the value of the adjascent corner pieces are no longer negative and you gotta contest them. So the three adjascent square values are set to 10
+if we are in late game (12 moves remaining) we only want to incrase raw piece count so moves that flip the most are the best.
