@@ -1,0 +1,7 @@
+0,0, 0,7 7,0 and 7,7 are corners 8 rows and columns 0-7.
+the weight matrix was created somewhat arbitrarily and focuses on the corners row 1 and 6 are all negative because giving the opponent rows 0 and 7  makes it extremely hard to win. 
+I do believe that due to the "skill" of the bot the player that moves first has a small disadvantage because it is that player which is often forced to play moves in reaction to black's moves
+Tempo matters a lot I think.
+There is a time limit, if the bot takes too long it stops thinking and plays the best current move. If only one legal move exists it doesn't think and just plays that. No legal moves means it passes.
+If corners are not empty then adjascent tiles are no longer -25 or -50 and are now all +10, this makes it contest corners if the bot controls the corner but doesn't lose it the corner if the opponent has corner.
+No idea why but it actually does play pretty well (i think), seems to favor a better position early on since the opponent having a lot of pieces means you have more options to move.
