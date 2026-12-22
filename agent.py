@@ -210,6 +210,7 @@ def _make_move_bb(me, opp, move_bit):
 def _evaluate_bb(player_bb, opp_bb, is_terminal=False):
     my_count = _popcount(player_bb)
     opp_count = _popcount(opp_bb)
+ 
     piece_diff = my_count - opp_count
 
     if is_terminal:
@@ -218,6 +219,17 @@ def _evaluate_bb(player_bb, opp_bb, is_terminal=False):
         if piece_diff < 0:
             return -100000 + piece_diff
         return 0
+
+    my_mob = _popcount(_get_moves_bb(player_bb, opp_bb))
+    opp_mob = _popcount(_get_moves_bb(opp_bb, player_bb))
+    total_mob = my_mob + opp_mob    
+    if total_mob == 0:
+        if piece_diff > 0:
+            return 100000 + piece_diff
+        if piece_diff < 0:
+            return -100000 + piece_diff
+        return 0
+    mobility_score = (100 * (my_mob - opp_mob)) // total_mob
 
     t0, t1, t2, t3, t4, t5, t6, t7 = ROW_SCORE_TABLES
     positional_score = (
@@ -243,9 +255,9 @@ def _evaluate_bb(player_bb, opp_bb, is_terminal=False):
 
     empty_squares = 64 - (my_count + opp_count)
     if empty_squares <= 12:
-        return positional_score + piece_diff * 12
+        return positional_score + piece_diff * 12 + mobility_score // 2
 
-    return positional_score
+    return positional_score + mobility_score
 
 
 class _SearchTimeout(Exception):
